@@ -2,7 +2,10 @@ import * as THREE from 'three';
 import { makeCanvas, canvasTexture } from './textures.js';
 
 const SPAWN = { x: 0.4, z: 5.9 };
-const PLAYER_RADIUS = 0.28;
+const PLAYER_RADIUS = 0.3; // gorilla body collider in XZ
+const HAND_RADIUS = 0.12; // hand sphere for touching the world
+const FLOOR_TOUCH_Y = 0.72; // gorilla arms count as touching the floor from hip height
+const PROP_TOUCH_Y = 1.25; // hands above this reach over props and don't push off them
 
 const UP = new THREE.Vector3(0, 1, 0);
 
@@ -20,21 +23,23 @@ function pulse(gamepad, intensity = 0.25, ms = 30) {
 }
 
 /* ------------------------------------------------------------------ */
-/*  Stylised pale hands (visible in VR)                                */
+/*  Simple gorilla: big furry hands + a head seen when looking down     */
 /* ------------------------------------------------------------------ */
 
-function makeHandMesh(isLeft) {
+function makeGorillaHand(isLeft) {
   const g = new THREE.Group();
-  const skin = new THREE.MeshStandardMaterial({
-    color: 0xcfc7b4,
-    roughness: 0.88,
-    metalness: 0.0,
-    emissive: 0x1b150f,
+  const fur = new THREE.MeshStandardMaterial({
+    color: 0x57524c,
+    roughness: 0.95,
+    emissive: 0x15130f,
+    emissiveIntensity: 0.4,
+  });
+  const palm = new THREE.MeshStandardMaterial({
+    color: 0x2e2a26,
+    roughness: 0.9,
+    emissive: 0x0d0b09,
     emissiveIntensity: 0.3,
   });
-  const sleeve = new THREE.MeshStandardMaterial({ color: 0x35261f, roughness: 0.95 });
-  const cuff = new THREE.MeshStandardMaterial({ color: 0x6b5638, roughness: 0.9 });
-
   const add = (geo, mat, x, y, z, rx = 0, ry = 0, rz = 0) => {
     const m = new THREE.Mesh(geo, mat);
     m.position.set(x, y, z);
@@ -43,27 +48,21 @@ function makeHandMesh(isLeft) {
     return m;
   };
 
-  // palm (grip space: -Z forward, +Y up)
-  add(new THREE.BoxGeometry(0.088, 0.036, 0.1), skin, 0, -0.008, -0.038);
-
-  // curled fingers — four knuckles
+  // furry back of the hand + darker palm pad
+  add(new THREE.SphereGeometry(0.075, 12, 9), fur, 0, -0.004, -0.045).scale.set(0.95, 0.6, 1.15);
+  add(new THREE.SphereGeometry(0.052, 10, 7), palm, 0, -0.035, -0.045).scale.set(0.9, 0.38, 1.05);
+  // four thick curled fingers
   for (let i = 0; i < 4; i++) {
-    const x = -0.033 + i * 0.022;
-    add(new THREE.SphereGeometry(0.02, 8, 6), skin, x, -0.024, -0.096);
-    add(new THREE.CapsuleGeometry(0.0135, 0.038, 3, 6), skin, x, -0.038, -0.078, 1.05, 0, 0);
+    const x = -0.045 + i * 0.03;
+    add(new THREE.CapsuleGeometry(0.021, 0.038, 4, 8), fur, x, -0.036, -0.112, 1.15, 0, 0);
+    add(new THREE.SphereGeometry(0.022, 8, 6), fur, x, -0.026, -0.14);
   }
-
   // thumb on the inner side
   const s = isLeft ? 1 : -1;
-  add(new THREE.CapsuleGeometry(0.0165, 0.04, 3, 6), skin, s * 0.052, -0.014, -0.055, 0.35, 0, s * 0.75);
-
-  // wrist + forearm + old jacket sleeve
-  add(new THREE.CylinderGeometry(0.031, 0.036, 0.055, 10), skin, 0, -0.004, 0.028, Math.PI / 2, 0, 0);
-  add(new THREE.CapsuleGeometry(0.041, 0.2, 4, 10), skin, 0, -0.004, 0.16, Math.PI / 2, 0, 0);
-  add(new THREE.CylinderGeometry(0.055, 0.062, 0.17, 12), sleeve, 0, -0.004, 0.25, Math.PI / 2, 0, 0);
-  add(new THREE.CylinderGeometry(0.061, 0.061, 0.028, 12), cuff, 0, -0.004, 0.166, Math.PI / 2, 0, 0);
-
-  g.scale.setScalar(1.18);
+  add(new THREE.CapsuleGeometry(0.024, 0.04, 4, 8), fur, s * 0.072, -0.022, -0.07, 0.5, 0, s * 0.85);
+  // furry forearm
+  add(new THREE.CapsuleGeometry(0.058, 0.2, 4, 10), fur, 0, -0.004, 0.17, Math.PI / 2, 0, 0);
+  g.scale.setScalar(1.05);
   return g;
 }
 
@@ -86,17 +85,17 @@ function makeHud() {
     ctx.font = '46px "Russo One", Impact, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('GRIP + МАХИ РУКАМИ', w / 2, 55);
+    ctx.fillText('GRIP + ТОЛКАЙСЯ РУКАМИ', w / 2, 55);
 
     ctx.fillStyle = '#f1ead6';
-    ctx.font = '700 27px "PT Mono", "Courier New", monospace';
-    ctx.fillText('Зажмите боковые кнопки на обоих контроллерах и машите поочерёдно.', w / 2, 112);
+    ctx.font = '700 26px "PT Mono", "Courier New", monospace';
+    ctx.fillText('Зажми GRIP и маши рукой, касаясь пола, стен или предметов.', w / 2, 110);
     ctx.fillStyle = '#d5ccb2';
-    ctx.font = '700 25px "PT Mono", "Courier New", monospace';
-    ctx.fillText('Левый стик — запасной шаг  ·  Правый стик — поворот на 30°', w / 2, 158);
+    ctx.font = '700 26px "PT Mono", "Courier New", monospace';
+    ctx.fillText('Рука идёт назад — ты едешь вперёд. В воздухе махи не работают.', w / 2, 148);
     ctx.fillStyle = '#e6b43c';
-    ctx.font = '26px "PT Mono", "Courier New", monospace';
-    ctx.fillText('Отпустите GRIP — остановитесь. Двери откроются позже.', w / 2, 206);
+    ctx.font = '25px "PT Mono", "Courier New", monospace';
+    ctx.fillText('Левый стик — запасной шаг  ·  Правый стик — поворот на 30°', w / 2, 204);
   });
   const tex = canvasTexture(canvas, { wrap: false, anisotropy: 4 });
   const mat = new THREE.MeshBasicMaterial({
@@ -167,6 +166,9 @@ export class Player {
     this._pivot = new THREE.Vector3();
     this._after = new THREE.Vector3();
     this._target = new THREE.Vector3();
+    this._handWorld = new THREE.Vector3();
+    this._handLocal = { x: 0, z: 0 };
+    this._push = { x: 0, z: 0 };
 
     this.xrActive = false;
     this.resetPosition();
@@ -184,7 +186,7 @@ export class Player {
       this.rig.add(controller);
       this.rig.add(grip);
 
-      const mesh = makeHandMesh(i === 0);
+      const mesh = makeGorillaHand(i === 0);
       mesh.visible = false;
       grip.add(mesh);
 
@@ -197,9 +199,12 @@ export class Player {
         handedness: null,
         gamepad: null,
         hasPrev: false,
-        prev: new THREE.Vector3(),
-        vel: new THREE.Vector3(),
-        drive: 0,
+        prevLocal: { x: 0, z: 0 },
+        localVel: { x: 0, z: 0 }, // hand speed relative to the body
+        world: new THREE.Vector3(),
+        contact: null, // 'floor' | 'wall' | 'prop' | null
+        wasContact: null,
+        pushSpeed: 0,
         gripHeld: false,
         stepCooldown: 0,
         turnLatch: false,
@@ -212,16 +217,23 @@ export class Player {
         h.handedness = event.data?.handedness || null;
         h.gamepad = event.data?.gamepad || null;
         h.hasPrev = false;
-        h.vel.set(0, 0, 0);
+        h.localVel.x = 0;
+        h.localVel.z = 0;
+        h.contact = null;
+        h.wasContact = null;
+        h.pushSpeed = 0;
         h.mesh.visible = true;
       });
       controller.addEventListener('disconnected', () => {
         h.connected = false;
         h.gamepad = null;
         h.hasPrev = false;
-        h.vel.set(0, 0, 0);
+        h.localVel.x = 0;
+        h.localVel.z = 0;
+        h.contact = null;
+        h.wasContact = null;
+        h.pushSpeed = 0;
         h.mesh.visible = false;
-        h.drive = 0;
         h.gripHeld = false;
       });
     }
@@ -248,28 +260,38 @@ export class Player {
   }
 
   _updateHands(dt) {
+    const yaw = this.rig.rotation.y;
+    const c = Math.cos(yaw);
+    const s = Math.sin(yaw);
     for (const h of this.hands) {
       if (!h.connected) continue;
-      h.grip.getWorldPosition(this._pos);
+      h.grip.getWorldPosition(h.world);
+      // hand position in body space (horizontal): world = R_y(yaw) * local
+      const dx = h.world.x - this.rig.position.x;
+      const dz = h.world.z - this.rig.position.z;
+      const lx = dx * c - dz * s;
+      const lz = dx * s + dz * c;
       if (!h.hasPrev) {
-        h.prev.copy(this._pos);
+        h.prevLocal.x = lx;
+        h.prevLocal.z = lz;
         h.hasPrev = true;
-        h.vel.set(0, 0, 0);
+        h.localVel.x = 0;
+        h.localVel.z = 0;
         continue;
       }
-      // raw world-space velocity (NOT relative to the rig, otherwise
-      // coasting would feed back into the swing input)
-      const vx = (this._pos.x - h.prev.x) / dt;
-      const vy = (this._pos.y - h.prev.y) / dt;
-      const vz = (this._pos.z - h.prev.z) / dt;
-      h.prev.copy(this._pos);
-      let mag = Math.hypot(vx, vy, vz);
-      const maxV = 7;
-      const k = mag > maxV ? maxV / mag : 1;
-      const alpha = 1 - Math.exp(-dt / 0.035);
-      h.vel.x += (vx * k - h.vel.x) * alpha;
-      h.vel.y += (vy * k - h.vel.y) * alpha;
-      h.vel.z += (vz * k - h.vel.z) * alpha;
+      let vx = (lx - h.prevLocal.x) / dt;
+      let vz = (lz - h.prevLocal.z) / dt;
+      h.prevLocal.x = lx;
+      h.prevLocal.z = lz;
+      const mag = Math.hypot(vx, vz);
+      const maxV = 8;
+      if (mag > maxV) {
+        vx *= maxV / mag;
+        vz *= maxV / mag;
+      }
+      const alpha = 1 - Math.exp(-dt / 0.03);
+      h.localVel.x += (vx - h.localVel.x) * alpha;
+      h.localVel.z += (vz - h.localVel.z) * alpha;
     }
   }
 
@@ -288,6 +310,21 @@ export class Player {
     this.hudTimer = 0;
   }
 
+  _resetHands() {
+    for (const h of this.hands) {
+      h.hasPrev = false;
+      h.localVel.x = 0;
+      h.localVel.z = 0;
+      h.contact = null;
+      h.wasContact = null;
+      h.pushSpeed = 0;
+      h.gripHeld = false;
+      h.stepCooldown = 0;
+      h.turnCooldown = 0;
+    }
+    this._turnHeld = false;
+  }
+
   _onSessionStart() {
     this.xrActive = true;
     this.desktop.enabled = false;
@@ -296,13 +333,7 @@ export class Player {
     this.swingVel.set(0, 0, 0);
     this.stickVel.set(0, 0, 0);
     this.hudTimer = 34;
-    for (const h of this.hands) {
-      h.hasPrev = false;
-      h.vel.set(0, 0, 0);
-      h.stepCooldown = 0;
-      h.turnLatch = false;
-      h.turnCooldown = 0;
-    }
+    this._resetHands();
   }
 
   _onSessionEnd() {
@@ -374,12 +405,16 @@ export class Player {
 
   /* ---------------------------- collisions ---------------------------- */
 
+  _inPlayArea(x, z, margin) {
+    const inHall = x > -12 + margin && x < 12 - margin && z > -9 + margin && z < 9 - margin;
+    const inCorridor = x > -26 + margin && x < -11.5 && z > -2.2 + margin && z < 2.2 - margin;
+    return inHall || inCorridor;
+  }
+
   _collides(x, z) {
     const r = PLAYER_RADIUS;
-    // must stay inside the hall or the service corridor
-    const inHall = x > -11.98 && x < 11.98 && z > -8.98 && z < 8.98;
-    const inCorridor = x > -25.98 && x < -11.6 && z > -2.18 && z < 2.18;
-    if (!inHall && !inCorridor) return true;
+    // the gorilla body must stay inside the hall or the service corridor
+    if (!this._inPlayArea(x, z, r)) return true;
 
     const cols = this.colliders;
     for (let i = 0; i < cols.length; i++) {
@@ -394,6 +429,35 @@ export class Player {
       }
     }
     return false;
+  }
+
+  /** Which surface (if any) a hand touches with its sphere. */
+  _handContact(h) {
+    const x = h.world.x;
+    const y = h.world.y;
+    const z = h.world.z;
+    const r = HAND_RADIUS;
+    // long gorilla arms: a hand at hip height already rests on the floor
+    if (y <= FLOOR_TOUCH_Y) return 'floor';
+    // walls and room edges: hand within r of the boundary (or outside it)
+    if (!this._inPlayArea(x, z, -r)) return 'wall';
+    // hands reaching over props (above PROP_TOUCH_Y) don't touch them
+    if (y > PROP_TOUCH_Y) return null;
+    const cols = this.colliders;
+    for (let i = 0; i < cols.length; i++) {
+      const c = cols[i];
+      if (c.type === 'circle') {
+        // low round prop (fountain): only its lower part can be touched
+        if (y > 1.05) continue;
+        const dx = x - c.x;
+        const dz = z - c.z;
+        const rr = c.r + r;
+        if (dx * dx + dz * dz < rr * rr) return 'prop';
+      } else if (x > c.minX - r && x < c.maxX + r && z > c.minZ - r && z < c.maxZ + r) {
+        return 'prop';
+      }
+    }
+    return null;
   }
 
   /** Move with axis-separated sliding collision. Returns actual displacement. */
@@ -459,44 +523,49 @@ export class Player {
     this._updateHands(dt);
 
     const pads = this._pads();
-    let driveSum = 0;
-    let latSum = 0;
-    let anyGrip = false;
+    let pushX = 0; // body-space push from all hands touching the world
+    let pushZ = 0;
+    let pushing = false;
 
     for (const h of this.hands) {
       h.stepCooldown = Math.max(0, h.stepCooldown - dt);
       const gripHeld = !!h.connected && !!h.gamepad?.buttons?.[1]?.pressed;
       h.gripHeld = gripHeld;
-      h.drive = 0;
-      if (!gripHeld) continue;
-      anyGrip = true;
-      const back = -(h.vel.x * this._fwd.x + h.vel.z * this._fwd.z);
-      const lat = h.vel.x * this._right.x + h.vel.z * this._right.z;
-      const d = Math.max(0, back - 0.14);
-      h.drive = d;
-      driveSum += d;
-      latSum += Math.max(-2.5, Math.min(2.5, lat));
+      h.contact = h.connected ? this._handContact(h) : null;
+      h.pushSpeed = 0;
+      if (gripHeld && h.contact) {
+        // Gorilla Tag rule: only a hand touching the world moves the body,
+        // and it pushes the body the opposite way to the hand's motion.
+        h.pushSpeed = Math.hypot(h.localVel.x, h.localVel.z);
+        pushX -= h.localVel.x;
+        pushZ -= h.localVel.z;
+        pushing = true;
 
-      // one footstep + a tiny haptic tick per strong stroke
-      if (d > 0.5 && h.stepCooldown <= 0) {
-        h.stepCooldown = 0.3;
-        const strength = 0.55 + Math.min(1, d * 0.24);
-        this.audio.step(strength, h.handedness === 'left' ? 0 : 1);
-        pulse(h.gamepad, 0.16, 22);
+        if (h.contact !== h.wasContact) pulse(h.gamepad, 0.1, 16); // touch tick
+        if (h.pushSpeed > 0.9 && h.stepCooldown <= 0) {
+          h.stepCooldown = 0.26;
+          this.audio.step(0.5 + Math.min(1, h.pushSpeed * 0.14), h.handedness === 'left' ? 0 : 1);
+          pulse(h.gamepad, 0.14, 20);
+        }
       }
+      h.wasContact = h.contact;
     }
 
-    // --- arm swing -----------------------------------------------------
-    const SWING_ACCEL = 8.8;
-    const MAX_SWING = 3.65;
-    if (driveSum > 0) {
-      this.swingVel.addScaledVector(this._fwd, Math.min(driveSum, 4.2) * SWING_ACCEL * dt);
-      // slight sideways steer when both hands pull sideways
-      const side = Math.max(-1, Math.min(1, latSum * 0.55));
-      this.swingVel.addScaledVector(this._right, side * 1.6 * dt);
+    // --- gorilla push-off physics --------------------------------------
+    const PULL = 1.5; // how strongly a hand transfers its speed to the body
+    const MAX_SWING = 4.4;
+    if (pushing) {
+      // convert the body-space push into world space (rig yaw only)
+      const yaw = this.rig.rotation.y;
+      const cy = Math.cos(yaw);
+      const sy = Math.sin(yaw);
+      const wx = pushX * cy + pushZ * sy;
+      const wz = -pushX * sy + pushZ * cy;
+      this.swingVel.x += wx * PULL * dt;
+      this.swingVel.z += wz * PULL * dt;
     }
-    // little friction while gripping, more when you let go
-    const drag = anyGrip ? 0.82 : 2.9;
+    // low drag while pushing off something, otherwise momentum fades fairly fast
+    const drag = pushing ? 1.1 : 2.2;
     this.swingVel.multiplyScalar(Math.exp(-drag * dt));
     const sw = Math.hypot(this.swingVel.x, this.swingVel.z);
     if (sw > MAX_SWING) this.swingVel.multiplyScalar(MAX_SWING / sw);
@@ -661,10 +730,10 @@ export class Player {
     this._computeBasis();
     const step = 1 / 60;
     for (let t = 0; t < seconds; t += step) {
-      this.swingVel.addScaledVector(this._fwd, speed * 8.8 * step);
-      this.swingVel.multiplyScalar(Math.exp(-0.82 * step));
+      this.swingVel.addScaledVector(this._fwd, speed * 1.5 * step);
+      this.swingVel.multiplyScalar(Math.exp(-1.1 * step));
       const sw = Math.hypot(this.swingVel.x, this.swingVel.z);
-      if (sw > 3.65) this.swingVel.multiplyScalar(3.65 / sw);
+      if (sw > 4.4) this.swingVel.multiplyScalar(4.4 / sw);
       this._move(this.swingVel.x * step, this.swingVel.z * step);
       this._computeBasis();
     }
@@ -684,8 +753,9 @@ export class Player {
         connected: h.connected,
         handedness: h.handedness,
         grip: h.gripHeld,
-        drive: +h.drive.toFixed(2),
-        speed: +h.vel.length().toFixed(2),
+        contact: h.contact,
+        pushSpeed: +h.pushSpeed.toFixed(2),
+        handY: +h.world.y.toFixed(2),
       })),
     };
   }
