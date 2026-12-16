@@ -6,6 +6,7 @@ const PLAYER_RADIUS = 0.3; // gorilla body collider in XZ
 const HAND_RADIUS = 0.11; // hand sphere for touching the world
 const HAND_OFFSET = new THREE.Vector3(0, -0.065, -0.07); // palm/fingers underside in grip space
 const UNSTICK_LIFT = 0.03; // hand lifts this far off a surface -> lets go
+const GORILLA_EYE_HEIGHT = 0.9; // head height in game (m): human height is lowered to this
 
 const UP = new THREE.Vector3(0, 1, 0);
 
@@ -177,6 +178,7 @@ export class Player {
       { h: null, cx: 0, cz: 0 },
     ];
 
+    this._standHeight = null;
     this.xrActive = false;
     this.resetPosition();
     this._onFrame = this._onFrame.bind(this);
@@ -268,15 +270,6 @@ export class Player {
     h.grip.matrixWorld.decompose(this._gripPos, this._gripQuat, this._gripScale);
     this._off.copy(HAND_OFFSET).applyQuaternion(this._gripQuat);
     this._raw.copy(this._gripPos).add(this._off);
-  }
-
-  /** Long gorilla arms: lowering a hand lets it reach the floor earlier. */
-  _armSag(y, eye) {
-    const reach = Math.min(0.98, Math.max(0.78, eye * 0.53));
-    const range = 0.36; // arm stretch zone above the floor
-    if (y <= reach) return reach - HAND_RADIUS;
-    if (y < reach + range) return (reach - HAND_RADIUS) * (1 - (y - reach) / range);
-    return 0;
   }
 
   /** Put the hand mesh so that its touch point is at pos. */
@@ -432,6 +425,7 @@ export class Player {
   _onSessionStart() {
     this.xrActive = true;
     this.desktop.enabled = false;
+    this._standHeight = null;
     this.rig.position.set(SPAWN.x, 0, SPAWN.z);
     this.rig.rotation.set(0, 0, 0);
     this.swingVel.set(0, 0, 0);
@@ -442,6 +436,8 @@ export class Player {
 
   _onSessionEnd() {
     this.xrActive = false;
+    this._standHeight = null;
+    this.rig.position.y = 0;
     this.hud.visible = false;
     this.swingVel.set(0, 0, 0);
     this.stickVel.set(0, 0, 0);
@@ -604,13 +600,23 @@ export class Player {
   }
 
   _frameXR(dt) {
+    // Gorilla Tag body: lower the rig under the tracked headset so the camera
+    // sits at gorilla eye height (~0.9 m). Lowering by your real height minus
+    // 0.9 m makes hanging arms reach the game floor naturally.
+    const headY = this.camera.position.y; // real headset height (local-floor)
+    if (headY > 0.8) {
+      const clamped = Math.min(2.1, Math.max(1.2, headY));
+      if (this._standHeight == null) this._standHeight = clamped;
+      else if (clamped > this._standHeight) {
+        this._standHeight = Math.min(2.1, this._standHeight + (clamped - this._standHeight) * 0.3);
+      }
+    }
+    const standH = this._standHeight ?? 1.65;
+    this.rig.position.y = GORILLA_EYE_HEIGHT - standH;
+
     // pull fresh controller poses into the rig before reading hand positions
     this.rig.updateMatrixWorld(true);
     this._computeBasis();
-
-    // eye height above the floor (camera.position.y is local-floor height)
-    let eye = this.camera.position.y;
-    if (!(eye > 0.9)) eye = 1.65;
 
     const pads = this._pads();
     let touchCount = 0;
@@ -628,8 +634,7 @@ export class Player {
       }
       h.mesh.visible = true;
       this._handRaw(h);
-      const ry = this._raw.y - this._armSag(this._raw.y, eye);
-      h.des.set(this._raw.x, ry, this._raw.z);
+      h.des.set(this._raw.x, this._raw.y, this._raw.z);
       h.quat.copy(this._gripQuat);
 
       if (h.touching) {
@@ -911,6 +916,9 @@ export class Player {
       x: +this.rig.position.x.toFixed(2),
       z: +this.rig.position.z.toFixed(2),
       yaw: +(this.desktop.enabled ? this.desktop.yaw : this.rig.rotation.y).toFixed(2),
+      rigY: +this.rig.position.y.toFixed(2),
+      headWorldY: +(this.rig.position.y + this.camera.position.y).toFixed(2),
+      standHeight: this._standHeight == null ? null : +this._standHeight.toFixed(2),
       mode: this.xrActive ? 'xr' : this.desktop.enabled ? 'desktop' : 'idle',
       speed: +Math.hypot(this.swingVel.x + this.stickVel.x, this.swingVel.z + this.stickVel.z).toFixed(2),
       swingSpeed: +Math.hypot(this.swingVel.x, this.swingVel.z).toFixed(2),
