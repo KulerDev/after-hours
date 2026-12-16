@@ -93,7 +93,7 @@ async function boot() {
       if (ok) {
         enterVrBtn.disabled = false;
         enterVrBtn.textContent = 'ВОЙТИ В VR';
-        xrNote.textContent = 'Надень гарнитуру, встань на свободное место и нажми кнопку. Внутри: зажми GRIP на обоих контроллерах и маши руками.';
+        xrNote.textContent = 'Надень гарнитуру, встань на свободное место и нажми кнопку. Внутри: опусти руки и касайся ладонями пола, стен и предметов — кнопки не нужны.';
       } else {
         enterVrBtn.disabled = true;
         enterVrBtn.textContent = 'VR-ШЛЕМ НЕ НАЙДЕН';

@@ -27,8 +27,9 @@ export function buildWorld(scene, renderer) {
   scene.add(root);
   const colliders = [];
   const flickers = [];
-  const boxCol = (minX, maxX, minZ, maxZ) => colliders.push({ type: 'box', minX, maxX, minZ, maxZ });
-  const circleCol = (x, z, r) => colliders.push({ type: 'circle', x, z, r });
+  // top = height of the solid for hand collisions (body collision ignores it)
+  const boxCol = (minX, maxX, minZ, maxZ, top = Infinity) => colliders.push({ type: 'box', minX, maxX, minZ, maxZ, top });
+  const circleCol = (x, z, r, top = Infinity) => colliders.push({ type: 'circle', x, z, r, top });
 
   /* ------------------------------ helpers ------------------------------ */
 
@@ -531,7 +532,7 @@ export function buildWorld(scene, renderer) {
     root.add(portal);
     box(2.15, 1.95, 0.07, M.metalDark, 0, 0, 0, portal);
     plane(1.95, 1.75, new THREE.MeshBasicMaterial({ color: 0x020303 }), 0, 0, 0.045, 0, 0, 0, portal);
-    boxCol(-10.5, -8.5, -9.0, -4.25);
+    boxCol(-10.5, -8.5, -9.0, -4.25, 2.2);
   }
 
   /* ------------------------------- fountain ----------------------------- */
@@ -597,7 +598,7 @@ export function buildWorld(scene, renderer) {
     }
     // brass plaque facing the spawn
     plane(1.0, 0.156, new THREE.MeshStandardMaterial({ map: signs.fountainPlaque, roughness: 0.45, metalness: 0.55, emissive: 0xffffff, emissiveMap: signs.fountainPlaque, emissiveIntensity: 0.1 }), fx, 0.43, fz + 2.238);
-    circleCol(fx, fz, 2.29);
+    circleCol(fx, fz, 2.29, 0.56);
   }
 
   /* ------------------------------- reception ---------------------------- */
@@ -631,7 +632,7 @@ export function buildWorld(scene, renderer) {
     box(0.24, 0.012, 0.32, paperMat(signs.posterSale, 0.06), -1.4, 1.096, -7.55, g);
     const nameplate = plane(0.36, 0.09, paperMat(labelTexture('АДМИНИСТРАТОР', aniso, { w: 384, h: 96, bg: '#b29b63', fg: '#1f1b14', accent: '#3a2e1a', size: 40 }), 0.15), 1.12, 1.135, -7.28, 0, 0, 0, g);
     nameplate.rotation.x = -0.32;
-    boxCol(6.35, 10.25, -9.0, -7.05);
+    boxCol(6.35, 10.25, -9.0, -7.05, 1.12);
 
     // glowing green CRT accent
     const crtLight = new THREE.PointLight(0x78ffaf, 2.4, 3.4, 2);
@@ -664,7 +665,7 @@ export function buildWorld(scene, renderer) {
     g.add(back);
     box(0.78, 0.94, 0.03, M.wood, 0, 0, -0.02, back);
     box(0.95, 0.06, 0.5, M.woodDark, 0, 0.03, 0, g);
-    circleCol(1.85, 4.55, 0.36);
+    circleCol(1.85, 4.55, 0.36, 1.27);
   }
 
   // Columns
@@ -691,7 +692,7 @@ export function buildWorld(scene, renderer) {
       box(0.06, 0.52, 0.06, M.metalDark, sx, 0.68, -0.27, g);
     }
     const c = Math.abs(Math.sin(rotY)) > 0.5 ? { minX: x - 0.36, maxX: x + 0.36, minZ: z - len / 2, maxZ: z + len / 2 } : { minX: x - len / 2, maxX: x + len / 2, minZ: z - 0.36, maxZ: z + 0.36 };
-    boxCol(c.minX, c.maxX, c.minZ, c.maxZ);
+    boxCol(c.minX, c.maxX, c.minZ, c.maxZ, 0.9);
   }
   bench(11.22, 4.6, -PI / 2);
   bench(-8.3, 8.38, PI);
@@ -724,7 +725,7 @@ export function buildWorld(scene, renderer) {
       leaf.rotation.x = 0.4 + rng() * 0.65;
       g.add(leaf);
     }
-    circleCol(x, z, 0.31 * scale);
+    circleCol(x, z, 0.31 * scale, 1.2 * scale);
   }
   plant(-11.25, -8.35, 0.95, 1);
   plant(11.25, 8.3, 1.0, 2);
@@ -739,7 +740,7 @@ export function buildWorld(scene, renderer) {
     const lid = new THREE.Mesh(new THREE.CylinderGeometry(0.27, 0.27, 0.07, 14), M.metalDark);
     lid.position.set(-11.35, 0.69, 2.64);
     root.add(lid);
-    circleCol(-11.35, 2.64, 0.3);
+    circleCol(-11.35, 2.64, 0.3, 0.74);
   }
 
   /* ------------------------------- corridor ----------------------------- */
@@ -774,7 +775,7 @@ export function buildWorld(scene, renderer) {
       const p = plane(0.4, 0.6, paperMat(signs.wetFloor, 0.18), 0, 0.31, 0.095 * s, -0.26, 0, 0, sideG);
       p.position.z = 0.09;
     }
-    circleCol(-15.0, -0.65, 0.25);
+    circleCol(-15.0, -0.65, 0.25, 0.6);
   }
 
   // corridor end: closed double doors + EXIT sign
