@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0a0b09" />
+    <meta name="description" content="После закрытия — короткий WebXR-хоррор в лиминальном торговом центре. Хаб «ТЦ Горизонт» и передвижение в духе Gorilla Tag." />
+    <title>После закрытия — ТЦ «Горизонт»</title>
+    <link rel="stylesheet" href="./styles.css" />
+    <script type="importmap">
+      { "imports": { "three": "./vendor/three/three.module.js" } }
+    </script>
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="scene" aria-label="3D-сцена торгового центра"></canvas>
+    </div>
+
+    <!-- Стартовый экран -->
+    <section id="gate" class="gate" aria-label="Главное меню">
+      <div class="gate-card">
+        <p class="kicker">ЛИМИНАЛЬНЫЙ ХОРРОР · WEBXR</p>
+        <h1>ПОСЛЕ<br /><span>ЗАКРЫТИЯ</span></h1>
+        <p class="lead">
+          ТЦ «Горизонт» закрылся в 22:00. Свет в холле всё ещё горит, фонтан сухой,
+          а из служебного коридора тянет холодом. Выйти можно только через него — если получится.
+        </p>
+        <div class="chips" aria-label="О проекте">
+          <span>Meta Quest 3</span>
+          <span>Хаб · ТЦ «Горизонт»</span>
+          <span>Прототип 0.1</span>
+        </div>
+        <div class="actions">
+          <button id="enter-vr" class="btn btn--primary" disabled>ПРОВЕРКА WEBXR…</button>
+          <button id="enter-desktop" class="btn btn--ghost">ОСМОТРЕТЬСЯ НА ПК</button>
+        </div>
+        <p id="xr-note" class="note">Проверяем поддержку WebXR…</p>
+        <div class="howto">
+          <div class="howto__item"><b>GRIP + руки</b><span>зажми боковые кнопки на обоих контроллерах и маши поочерёдно — рука идёт назад, ты едешь вперёд</span></div>
+          <div class="howto__item"><b>Стики</b><span>левый — запасной шаг, правый — поворот на 30°</span></div>
+        </div>
+      </div>
+      <footer class="gate-foot">ПРОТОТИП · ТОЛЬКО ХАБ И ПЕРЕДВИЖЕНИЕ · ЗВУК ПОСЛЕ ВХОДА</footer>
+    </section>
+
+    <!-- Подсказки для ПК-превью -->
+    <div id="desktop-hud" class="desktop-hud hidden">
+      <div class="hud-pill">
+        <span class="dot"></span>
+        <span>ПРЕВЬЮ НА ПК</span>
+        <span class="sep">/</span>
+        <span id="hud-stats">x 0.4&nbsp; z 5.9&nbsp; ·&nbsp; скорость 0.0 м/с</span>
+      </div>
+      <button id="exit-desktop" class="hud-exit" type="button">ВЫЙТИ В МЕНЮ</button>
+      <div class="hud-help">WASD — идти&nbsp;&nbsp;·&nbsp;&nbsp;мышь — смотреть&nbsp;&nbsp;·&nbsp;&nbsp;Q / E — поворот&nbsp;&nbsp;·&nbsp;&nbsp;Shift — быстрее</div>
+    </div>
+
+    <div id="fatal" class="fatal" hidden role="alert"></div>
+
+    <script type="module" src="./src/main.js"></script>
+  </body>
+</html>
