@@ -8,10 +8,11 @@ const HAND_OFFSET = new THREE.Vector3(0, -0.065, -0.07); // palm/fingers undersi
 const UNSTICK_LIFT = 0.03; // hand lifts this far off a surface -> lets go
 const GORILLA_EYE_HEIGHT = 0.9; // head height in game (m): human height is lowered to this
 
-// Gorilla Tag arms (Player.cs): hands are fingerless palm spheres on strong arms,
-// body follows the hand 1:1 while the palm pushes a surface.
-const MAX_ARM_LENGTH = 1.5; // max palm distance from the head (m)
+// Gorilla Tag arms: hands are fingerless palm spheres on long arms, and the
+// body follows the palm 1:1 while it pushes a surface.
 const MAX_HAND_STEP = 0.35; // tracking-glitch guard per frame (m)
+const HAND_DEAD_SPEED = 0.15; // slower palm motion is tracking jitter (m/s)
+const DOWN_PUSH_ARM_SPEED = 0.6; // downward palm push that arms a floor jump (m/s)
 const JUMP_PUSH_GAIN = 2.0; // temporary release-jump gain (part 2 replaces with velocity history)
 
 // Gorilla Tag push-off/jump feel (calibrated from gtag_1st_fan_game gorilla-locomotion.js)
@@ -23,12 +24,17 @@ const MAX_LAUNCH_SPEED = 8.5; // m/s cap on release jump
 const MAX_VELOCITY = 8.5; // m/s cap on momentum
 const VELOCITY_LIMIT = 0.9; // minimum push speed that turns into a jump
 const AIR_DRAG = 2.2; // slow-down per second in the air
-const GROUND_DRAG = 45; // strong slow-down per second on the floor
+const GROUND_DRAG = 16; // slow-down per second on the floor (keeps landing slide)
 const GRAVITY = -18; // m/s^2
 const MAX_FRAME_MOVE = 0.5; // max body movement per frame from hand push (m)
 const PUSH_HISTORY_FRAMES = 6; // recent push velocities used for the release jump
 
 const UP = new THREE.Vector3(0, 1, 0);
+// shoulders in avatar-local space (left hand index 0, right hand index 1)
+const SHOULDER_SOCKETS = [
+  new THREE.Vector3(-0.24, 0.655, -0.015),
+  new THREE.Vector3(0.24, 0.655, -0.015),
+];
 
 function deadzone(v, dz = 0.18) {
   if (Math.abs(v) < dz) return 0;
@@ -75,6 +81,51 @@ function makeGorillaHand(isLeft) {
   // furry forearm
   add(new THREE.CapsuleGeometry(0.058, 0.2, 4, 10), fur, 0, -0.004, 0.17, Math.PI / 2, 0, 0);
   g.scale.setScalar(1.05);
+  return g;
+}
+
+/** First-person gorilla body: torso, short legs/feet and shoulders. */
+function makeGorillaBody() {
+  const g = new THREE.Group();
+  g.name = 'gorilla-body';
+  const fur = new THREE.MeshStandardMaterial({
+    color: 0x57524c,
+    roughness: 0.95,
+    emissive: 0x15130f,
+    emissiveIntensity: 0.4,
+  });
+  const belly = new THREE.MeshStandardMaterial({
+    color: 0x6b655c,
+    roughness: 0.9,
+    emissive: 0x1b1813,
+    emissiveIntensity: 0.35,
+  });
+  const dark = new THREE.MeshStandardMaterial({
+    color: 0x2e2a26,
+    roughness: 0.9,
+    emissive: 0x0d0b09,
+    emissiveIntensity: 0.3,
+  });
+  const add = (geo, mat, x, y, z, sx = 1, sy = 1, sz = 1) => {
+    const m = new THREE.Mesh(geo, mat);
+    m.position.set(x, y, z);
+    m.scale.set(sx, sy, sz);
+    g.add(m);
+    return m;
+  };
+  // torso, chest and hips
+  add(new THREE.SphereGeometry(0.25, 18, 14), fur, 0, 0.49, 0.01, 1.0, 1.14, 0.82);
+  add(new THREE.SphereGeometry(0.19, 16, 12), belly, 0, 0.5, -0.125, 0.86, 0.98, 0.5);
+  add(new THREE.SphereGeometry(0.2, 16, 12), fur, 0, 0.27, 0.02, 1.06, 0.88, 0.94);
+  // shoulders and neck scruff (the head itself is the VR camera)
+  add(new THREE.SphereGeometry(0.105, 14, 10), fur, -0.235, 0.66, -0.01);
+  add(new THREE.SphereGeometry(0.105, 14, 10), fur, 0.235, 0.66, -0.01);
+  add(new THREE.SphereGeometry(0.155, 14, 10), fur, 0, 0.755, 0.015, 1.05, 0.6, 0.9);
+  // short legs and big gorilla feet resting on the floor
+  add(new THREE.CapsuleGeometry(0.075, 0.11, 4, 10), fur, -0.12, 0.17, 0.02);
+  add(new THREE.CapsuleGeometry(0.075, 0.11, 4, 10), fur, 0.12, 0.17, 0.02);
+  add(new THREE.SphereGeometry(0.078, 12, 9), dark, -0.125, 0.05, -0.05, 1.05, 0.6, 1.55);
+  add(new THREE.SphereGeometry(0.078, 12, 9), dark, 0.125, 0.05, -0.05, 1.05, 0.6, 1.55);
   return g;
 }
 
@@ -183,8 +234,30 @@ export class Player {
     this._gripScale = new THREE.Vector3();
     this._raw = new THREE.Vector3();
     this._off = new THREE.Vector3();
-    this._headW = new THREE.Vector3();
+    this._shoulder = new THREE.Vector3();
+    this._wrist = new THREE.Vector3();
+    this._armDir = new THREE.Vector3();
+    this._quatZ = new THREE.Vector3();
     this._res = { x: 0, y: 0, z: 0, nx: 0, ny: 0, nz: 0, kind: null, touched: false };
+
+    // visible gorilla: body + stretchy furry arms from shoulders to palms
+    this.avatar = makeGorillaBody();
+    this.avatar.visible = false;
+    this.rig.add(this.avatar);
+    const armMat = new THREE.MeshStandardMaterial({
+      color: 0x57524c,
+      roughness: 0.95,
+      emissive: 0x15130f,
+      emissiveIntensity: 0.4,
+    });
+    this.arms = [0, 1].map(() => {
+      const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.072, 1, 12), armMat);
+      arm.visible = false;
+      arm.frustumCulled = false;
+      scene.add(arm);
+      return arm;
+    });
+
     // Gorilla Tag jump/launch physics
     this.vel = new THREE.Vector3(0, 0, 0); // m/s: x/z momentum, y = jump speed
     this.jumpY = 0; // body height above the gorilla ground
@@ -193,7 +266,7 @@ export class Player {
     this.wasTouchingFloor = false;
     this.wasTwoHandsFloor = false;
     this.pushHistory = [];
-    this._prevPushYVel = 0; // previous frame's push speed along Y (m/s)
+    this._downArmed = false; // last palm push was downward -> stopping it jumps
     this._push = new THREE.Vector3();
     this._avg = new THREE.Vector3();
     this._launch = new THREE.Vector3();
@@ -286,18 +359,16 @@ export class Player {
     return { x: a[0] || 0, y: a[1] || 0 };
   }
 
-  /** Raw palm/finger touch point + controller orientation in world space. */
+  /**
+   * Raw palm touch point + controller orientation in world space.
+   * No short-arm clamp here: hands go wherever the player reaches (with the
+   * lowered gorilla body the real hands are far below the game floor plane)
+   * and the avatar's arms stretch from the shoulders to the palms.
+   */
   _handRaw(h) {
     h.grip.matrixWorld.decompose(this._gripPos, this._gripQuat, this._gripScale);
     this._off.copy(HAND_OFFSET).applyQuaternion(this._gripQuat);
     this._raw.copy(this._gripPos).add(this._off);
-    // Gorilla arms: the palm cannot get farther than maxArmLength from the head.
-    this.camera.getWorldPosition(this._headW);
-    this._off.copy(this._raw).sub(this._headW);
-    const reach = this._off.length();
-    if (reach > MAX_ARM_LENGTH) {
-      this._raw.copy(this._headW).addScaledVector(this._off, MAX_ARM_LENGTH / reach);
-    }
   }
 
   /** Put the hand mesh so that its touch point is at pos. */
@@ -431,8 +502,13 @@ export class Player {
     this.wasTouchingFloor = false;
     this.wasTwoHandsFloor = false;
     this.pushHistory.length = 0;
-    this._prevPushYVel = 0;
+    this._downArmed = false;
     for (const h of this.hands) h.hasPrev = false;
+  }
+
+  _showGorilla(visible) {
+    this.avatar.visible = visible;
+    if (!visible) for (const arm of this.arms) arm.visible = false;
   }
 
   resetPosition() {
@@ -461,6 +537,7 @@ export class Player {
       h.hasPrev = false;
       h.mesh.visible = this.xrActive && h.connected;
     }
+    for (const arm of this.arms) arm.visible = false;
     this._turnHeld = false;
   }
 
@@ -474,6 +551,7 @@ export class Player {
     this.stickVel.set(0, 0, 0);
     this._resetPhysics();
     this.hudTimer = 40;
+    this._showGorilla(true);
     this._resetHands();
   }
 
@@ -486,12 +564,14 @@ export class Player {
     this.stickVel.set(0, 0, 0);
     this._resetPhysics();
     this._resetHands();
+    this._showGorilla(false);
     for (const h of this.hands) h.mesh.visible = false;
   }
 
   enableDesktop() {
     this.desktop.enabled = true;
     this.hud.visible = false;
+    this._showGorilla(false);
     for (const h of this.hands) h.mesh.visible = false;
     this.resetPosition();
     this._requestPointerLock();
@@ -686,7 +766,7 @@ export class Player {
     this.snapped.yaw += delta;
     // turning in place is not a hand push: forget tracking history this frame
     this.pushHistory.length = 0;
-    this._prevPushYVel = 0;
+    this._downArmed = false;
     this.wasTouchingSurface = false;
     for (const h of this.hands) {
       h.hasPrev = false;
@@ -709,6 +789,38 @@ export class Player {
     this._right.crossVectors(this._fwd, UP).normalize();
   }
 
+  /** Stretch the visible furry arms from the shoulders to the palms. */
+  _updateGorilla() {
+    if (!this.xrActive) {
+      this._showGorilla(false);
+      return;
+    }
+    this.avatar.visible = true;
+    this.avatar.updateMatrixWorld(true);
+    for (let i = 0; i < this.arms.length; i++) {
+      const arm = this.arms[i];
+      const h = this.hands[i];
+      if (!h || !h.connected || !h.mesh.visible) {
+        arm.visible = false;
+        continue;
+      }
+      this._shoulder.copy(SHOULDER_SOCKETS[i]).applyMatrix4(this.avatar.matrixWorld);
+      // the palm mesh sits at the controller grip; join at its wrist end
+      this._quatZ.set(0, 0, 1).applyQuaternion(h.quat);
+      this._wrist.copy(h.mesh.position).addScaledVector(this._quatZ, 0.12);
+      this._armDir.copy(this._wrist).sub(this._shoulder);
+      const len = this._armDir.length();
+      if (len < 0.03) {
+        arm.visible = false;
+        continue;
+      }
+      arm.visible = true;
+      arm.position.copy(this._shoulder).addScaledVector(this._armDir, 0.5);
+      arm.quaternion.setFromUnitVectors(UP, this._armDir.divideScalar(len));
+      arm.scale.set(1, len, 1);
+    }
+  }
+
   _frameXR(dt) {
     // Gorilla Tag body: lower the rig under the tracked headset so the camera
     // sits at gorilla eye height (~0.9 m). Lowering by your real height minus
@@ -724,6 +836,8 @@ export class Player {
     const standH = this._standHeight ?? 1.65;
     const baseY = GORILLA_EYE_HEIGHT - standH;
     this.rig.position.y = baseY + this.jumpY;
+    // the gorilla stands on the game floor (rig-local offset cancels baseY)
+    this.avatar.position.y = -baseY;
 
     // pull fresh controller poses into the rig before reading hand positions
     this.rig.updateMatrixWorld(true);
@@ -764,8 +878,10 @@ export class Player {
         dx = rx - h.prevRaw.x;
         dy = ry - h.prevRaw.y;
         dz = rz - h.prevRaw.z;
-        // ignore tracking glitches instead of flinging the body
-        if (Math.hypot(dx, dy, dz) > MAX_HAND_STEP) {
+        // Ignore tracking glitches and tiny hand jitter: otherwise resting
+        // palms keep "pushing" and the gorilla clings to the floor.
+        const step = Math.hypot(dx, dy, dz);
+        if (step > MAX_HAND_STEP || step < HAND_DEAD_SPEED * dt) {
           dx = dy = dz = 0;
         }
       }
@@ -830,27 +946,31 @@ export class Player {
       });
       if (this.pushHistory.length > PUSH_HISTORY_FRAMES) this.pushHistory.shift();
 
+      // a downward palm push arms the floor jump; a sideways stroke cancels it
+      this._downArmed = this._push.y / dt > DOWN_PUSH_ARM_SPEED;
+
       if (this.jumpY > 0.03) {
         this.vel.y = Math.min(this.vel.y, 0) + GRAVITY * dt;
         this.jumpY += this.vel.y * dt;
       }
     } else {
       // A downward push ends either when the palms leave the surface or when
-      // the downward stroke stops (with 1:1 anchoring the palm cannot push
-      // through the floor, so stopping the stroke is what releases the jump).
-      const downStopped = touchingSurface && this._prevPushYVel > 0.5;
-      if ((this.wasTouchingSurface && !touchingSurface) || downStopped) {
+      // the stroke stops / slows to jitter (with 1:1 anchoring the palm cannot
+      // push through the floor, so stopping the stroke releases the jump).
+      const releaseFromSurface = this.wasTouchingSurface && !touchingSurface;
+      const jumpFromPushDown = touchingSurface && this._downArmed;
+      if (releaseFromSurface || jumpFromPushDown) {
         this._applyLaunchVelocity();
       } else if (!touchingSurface) {
         this.pushHistory.length = 0;
       }
+      this._downArmed = false;
 
       // gravity + coasting (air momentum or ground drag)
       this.vel.y += GRAVITY * dt;
       this._move(this.vel.x * dt, this.vel.z * dt);
       this.jumpY += this.vel.y * dt;
     }
-    this._prevPushYVel = pushActive ? this._push.y / dt : 0;
 
     // floor clamp (jumpY = body height above the gorilla ground)
     if (this.jumpY < 0) {
@@ -884,6 +1004,7 @@ export class Player {
       h.world.set(res.x, res.y, res.z);
       this._setHandMesh(h, h.world);
     }
+    this._updateGorilla();
 
     // --- thumbsticks ---------------------------------------------------
     const sl = Player.readStick(pads.left);
