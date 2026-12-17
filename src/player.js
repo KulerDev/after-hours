@@ -236,6 +236,7 @@ export class Player {
     this._wrist = new THREE.Vector3();
     this._armDir = new THREE.Vector3();
     this._quatZ = new THREE.Vector3();
+    this._euler = new THREE.Euler(0, 0, 0, 'YXZ');
     this._res = { x: 0, y: 0, z: 0, nx: 0, ny: 0, nz: 0, kind: null, touched: false };
 
     // visible gorilla: body + stretchy furry arms from shoulders to palms
@@ -836,12 +837,17 @@ export class Player {
     const standH = this._standHeight ?? 1.65;
     const baseY = GORILLA_EYE_HEIGHT - standH;
     this.rig.position.y = baseY + this.jumpY;
-    // the gorilla stands on the game floor (rig-local offset cancels baseY)
-    this.avatar.position.y = -baseY;
 
     // pull fresh controller poses into the rig before reading hand positions
     this.rig.updateMatrixWorld(true);
     this._computeBasis();
+
+    // Attach the gorilla to the headset: the XR camera moves around the room
+    // in rig space, so the body follows the head's xz and yaw (never walks
+    // away from the camera), standing on the game floor under the eyes.
+    this.avatar.position.set(this.camera.position.x, -baseY, this.camera.position.z);
+    this._euler.setFromQuaternion(this.camera.quaternion, 'YXZ');
+    this.avatar.rotation.y = this._euler.y;
 
     const pads = this._pads();
 
