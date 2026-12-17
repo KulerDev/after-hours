@@ -30,11 +30,9 @@ const MAX_FRAME_MOVE = 0.5; // max body movement per frame from hand push (m)
 const PUSH_HISTORY_FRAMES = 6; // recent push velocities used for the release jump
 
 const UP = new THREE.Vector3(0, 1, 0);
-// shoulders in avatar-local space (left hand index 0, right hand index 1)
-const SHOULDER_SOCKETS = [
-  new THREE.Vector3(-0.24, 0.655, -0.015),
-  new THREE.Vector3(0.24, 0.655, -0.015),
-];
+// shoulders in avatar-local space: facing -Z, -X is the left side
+const SHOULDER_LEFT = new THREE.Vector3(-0.24, 0.655, -0.015);
+const SHOULDER_RIGHT = new THREE.Vector3(0.24, 0.655, -0.015);
 
 function deadzone(v, dz = 0.18) {
   if (Math.abs(v) < dz) return 0;
@@ -804,7 +802,9 @@ export class Player {
         arm.visible = false;
         continue;
       }
-      this._shoulder.copy(SHOULDER_SOCKETS[i]).applyMatrix4(this.avatar.matrixWorld);
+      // attach by controller handedness (controller index order varies in XR)
+      const isLeft = h.handedness === 'left' || (!h.handedness && i === 0);
+      this._shoulder.copy(isLeft ? SHOULDER_LEFT : SHOULDER_RIGHT).applyMatrix4(this.avatar.matrixWorld);
       // the palm mesh sits at the controller grip; join at its wrist end
       this._quatZ.set(0, 0, 1).applyQuaternion(h.quat);
       this._wrist.copy(h.mesh.position).addScaledVector(this._quatZ, 0.12);
