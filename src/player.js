@@ -8,6 +8,21 @@ const HAND_OFFSET = new THREE.Vector3(0, -0.065, -0.07); // palm/fingers undersi
 const UNSTICK_LIFT = 0.03; // hand lifts this far off a surface -> lets go
 const GORILLA_EYE_HEIGHT = 0.9; // head height in game (m): human height is lowered to this
 
+// Gorilla Tag push-off/jump feel (calibrated from gtag_1st_fan_game gorilla-locomotion.js)
+const HAND_PUSH_MULTIPLIER = 2.0; // hand stroke -> body movement multiplier
+const ONE_HAND_LAUNCH_MULTIPLIER = 1.45; // release jump with one hand
+const TWO_HAND_LAUNCH_MULTIPLIER = 1.8; // release jump with both hands on the floor
+const UPWARD_BOUNCE_BOOST = 1.7; // pushing hands down -> jump height
+const FLOOR_LAUNCH_UPWARD_FACTOR = 0.45; // pushing hands along floor -> upward hop
+const MAX_LAUNCH_SPEED = 8.5; // m/s cap on release jump
+const MAX_VELOCITY = 8.5; // m/s cap on momentum
+const VELOCITY_LIMIT = 0.9; // minimum push speed that turns into a jump
+const AIR_DRAG = 2.2; // slow-down per second in the air
+const GROUND_DRAG = 45; // strong slow-down per second on the floor
+const GRAVITY = -18; // m/s^2
+const MAX_FRAME_MOVE = 0.5; // max body movement per frame from hand push (m)
+const PUSH_HISTORY_FRAMES = 6; // recent push velocities used for the release jump
+
 const UP = new THREE.Vector3(0, 1, 0);
 
 function deadzone(v, dz = 0.18) {
@@ -92,7 +107,7 @@ function makeHud() {
     ctx.font = '700 26px "PT Mono", "Courier New", monospace';
     ctx.fillText('Опусти руки — длинные лапы сами коснутся пола. Кнопки не нужны.', w / 2, 110);
     ctx.fillStyle = '#d5ccb2';
-    ctx.fillText('Рука на полу, стене или предмете идёт назад — ты едешь вперёд.', w / 2, 148);
+    ctx.fillText('Рука идёт назад — ты едешь вперёд. Резко толкни пол вниз и оторви руки — прыжок.', w / 2, 148);
     ctx.fillStyle = '#e6b43c';
     ctx.font = '25px "PT Mono", "Courier New", monospace';
     ctx.fillText('Левый стик — запасной шаг  ·  Правый стик — поворот на 30°', w / 2, 204);
@@ -173,10 +188,17 @@ export class Player {
     this._raw = new THREE.Vector3();
     this._off = new THREE.Vector3();
     this._res = { x: 0, y: 0, z: 0, nx: 0, ny: 0, nz: 0, kind: null, touched: false };
-    this._touches = [
-      { h: null, cx: 0, cz: 0 },
-      { h: null, cx: 0, cz: 0 },
-    ];
+    // Gorilla Tag jump/launch physics
+    this.vel = new THREE.Vector3(0, 0, 0); // m/s: x/z momentum, y = jump speed
+    this.jumpY = 0; // body height above the gorilla ground
+    this.grounded = true;
+    this.wasTouchingSurface = false;
+    this.wasTouchingFloor = false;
+    this.wasTwoHandsFloor = false;
+    this.pushHistory = [];
+    this._push = new THREE.Vector3();
+    this._avg = new THREE.Vector3();
+    this._launch = new THREE.Vector3();
 
     this._standHeight = null;
     this.xrActive = false;
@@ -212,7 +234,8 @@ export class Player {
         des: new THREE.Vector3(), // desired (arm-extended) touch point, world
         quat: new THREE.Quaternion(),
         prev: new THREE.Vector3(), // touch point after last frame's body move
-        stick: new THREE.Vector3(), // current contact point on the surface
+        prevRaw: new THREE.Vector3(), // raw controller palm after last frame's body move
+        hasPrev: false,
         normal: new THREE.Vector3(0, 1, 0),
         world: new THREE.Vector3(), // where the hand is drawn
         touching: false,
@@ -395,11 +418,23 @@ export class Player {
 
   /* ----------------------------- lifecycle ---------------------------- */
 
+  _resetPhysics() {
+    this.vel.set(0, 0, 0);
+    this.jumpY = 0;
+    this.grounded = true;
+    this.wasTouchingSurface = false;
+    this.wasTouchingFloor = false;
+    this.wasTwoHandsFloor = false;
+    this.pushHistory.length = 0;
+    for (const h of this.hands) h.hasPrev = false;
+  }
+
   resetPosition() {
     this.rig.position.set(SPAWN.x, 0, SPAWN.z);
     this.rig.rotation.set(0, 0, 0);
     this.swingVel.set(0, 0, 0);
     this.stickVel.set(0, 0, 0);
+    this._resetPhysics();
     this.desktop.yaw = 0;
     this.desktop.pitch = 0;
     this.desktop.stepDist = 0;
@@ -417,6 +452,7 @@ export class Player {
       h.stepCooldown = 0;
       h.turnCooldown = 0;
       h.normal.set(0, 1, 0);
+      h.hasPrev = false;
       h.mesh.visible = this.xrActive && h.connected;
     }
     this._turnHeld = false;
@@ -430,6 +466,7 @@ export class Player {
     this.rig.rotation.set(0, 0, 0);
     this.swingVel.set(0, 0, 0);
     this.stickVel.set(0, 0, 0);
+    this._resetPhysics();
     this.hudTimer = 40;
     this._resetHands();
   }
@@ -441,6 +478,7 @@ export class Player {
     this.hud.visible = false;
     this.swingVel.set(0, 0, 0);
     this.stickVel.set(0, 0, 0);
+    this._resetPhysics();
     this._resetHands();
     for (const h of this.hands) h.mesh.visible = false;
   }
@@ -508,50 +546,77 @@ export class Player {
 
   /* ---------------------------- collisions ---------------------------- */
 
-  _inPlayArea(x, z, margin) {
-    const inHall = x > -12 + margin && x < 12 - margin && z > -9 + margin && z < 9 - margin;
-    const inCorridor = x > -26 + margin && x < -11.5 && z > -2.2 + margin && z < 2.2 - margin;
-    return inHall || inCorridor;
-  }
-
-  _collides(x, z) {
+  /**
+   * Push the body circle out of every solid it overlaps, along the nearest
+   * face/radial direction. This gives smooth sliding instead of snagging on
+   * corners and circles. Solids lower than the feet are skipped while jumping.
+   */
+  _resolveBody(x, z, feetY) {
     const r = PLAYER_RADIUS;
-    // the gorilla body must stay inside the hall or the service corridor
-    if (!this._inPlayArea(x, z, r)) return true;
-
     const cols = this.colliders;
-    for (let i = 0; i < cols.length; i++) {
-      const c = cols[i];
-      if (c.type === 'circle') {
-        const dx = x - c.x;
-        const dz = z - c.z;
-        const rr = c.r + r;
-        if (dx * dx + dz * dz < rr * rr) return true;
-      } else {
-        if (x > c.minX - r && x < c.maxX + r && z > c.minZ - r && z < c.maxZ + r) return true;
+    for (let pass = 0; pass < 3; pass++) {
+      let hit = false;
+      for (let i = 0; i < cols.length; i++) {
+        const c = cols[i];
+        const top = c.top === undefined ? Infinity : c.top;
+        if (feetY >= top - 0.02) continue; // jumped above this prop
+        if (c.type === 'circle') {
+          const dx = x - c.x;
+          const dz = z - c.z;
+          const rr = c.r + r;
+          const d2 = dx * dx + dz * dz;
+          if (d2 >= rr * rr) continue;
+          const d = Math.sqrt(d2);
+          if (d > 1e-6) {
+            x = c.x + (dx / d) * rr;
+            z = c.z + (dz / d) * rr;
+          } else {
+            x = c.x + rr;
+          }
+          hit = true;
+        } else {
+          const minX = c.minX - r;
+          const maxX = c.maxX + r;
+          const minZ = c.minZ - r;
+          const maxZ = c.maxZ + r;
+          if (x <= minX || x >= maxX || z <= minZ || z >= maxZ) continue;
+          const penL = x - minX;
+          const penR = maxX - x;
+          const penB = z - minZ;
+          const penF = maxZ - z;
+          const m = Math.min(penL, penR, penB, penF);
+          if (m === penL) x = minX;
+          else if (m === penR) x = maxX;
+          else if (m === penB) z = minZ;
+          else z = maxZ;
+          hit = true;
+        }
       }
+      if (!hit) break;
     }
-    return false;
+    return { x, z };
   }
 
-  /** Move with axis-separated sliding collision. Returns actual displacement. */
+  /** Move with smooth sliding collision. Returns actual displacement. */
   _move(dx, dz) {
     const startX = this.rig.position.x;
     const startZ = this.rig.position.z;
     const dist = Math.hypot(dx, dz);
     if (dist < 1e-6) return { x: 0, z: 0, hitX: false, hitZ: false };
-    const steps = Math.max(1, Math.ceil(dist / 0.06));
+    const steps = Math.max(1, Math.ceil(dist / 0.05));
     const sx = dx / steps;
     const sz = dz / steps;
+    const feetY = this.xrActive ? this.jumpY : 0;
     let hitX = false;
     let hitZ = false;
     for (let i = 0; i < steps; i++) {
-      const nx = this.rig.position.x + sx;
-      if (!this._collides(nx, this.rig.position.z)) this.rig.position.x = nx;
-      else hitX = true;
-      const nz = this.rig.position.z + sz;
-      if (!this._collides(this.rig.position.x, nz)) this.rig.position.z = nz;
-      else hitZ = true;
+      const beforeX = this.rig.position.x;
+      const beforeZ = this.rig.position.z;
+      const res = this._resolveBody(beforeX + sx, beforeZ + sz, feetY);
+      this.rig.position.x = res.x;
+      this.rig.position.z = res.z;
+      if (Math.abs(res.x - beforeX - sx) > 1e-4) hitX = true;
+      if (Math.abs(res.z - beforeZ - sz) > 1e-4) hitZ = true;
     }
     const out = {
       x: this.rig.position.x - startX,
@@ -562,6 +627,44 @@ export class Player {
     this.snapped.x += out.x;
     this.snapped.z += out.z;
     return out;
+  }
+
+  _averagePushVelocity() {
+    this._avg.set(0, 0, 0);
+    const hist = this.pushHistory;
+    if (!hist.length) return this._avg;
+    for (const s of hist) {
+      this._avg.x += s.x;
+      this._avg.y += s.y;
+      this._avg.z += s.z;
+    }
+    this._avg.multiplyScalar(1 / hist.length);
+    return this._avg;
+  }
+
+  /** Release jump: recent push speed becomes launch momentum + upward hop. */
+  _applyLaunchVelocity() {
+    const avg = this._averagePushVelocity();
+    const avgSpeed = avg.length();
+    this._launch.set(0, 0, 0);
+    if (!this.pushHistory.length || avgSpeed < VELOCITY_LIMIT) {
+      this.pushHistory.length = 0;
+      return;
+    }
+    const both = this.wasTouchingFloor && this.wasTwoHandsFloor;
+    const mult = both ? TWO_HAND_LAUNCH_MULTIPLIER : ONE_HAND_LAUNCH_MULTIPLIER;
+    this._launch.copy(avg).multiplyScalar(mult);
+    if (this.wasTouchingFloor) {
+      const planar = Math.hypot(avg.x, avg.z);
+      const upPlanar = planar * FLOOR_LAUNCH_UPWARD_FACTOR;
+      const upDown = Math.max(0, avg.y) * UPWARD_BOUNCE_BOOST;
+      this._launch.y = Math.max(this._launch.y, upPlanar, upDown);
+    }
+    if (this._launch.lengthSq() > MAX_LAUNCH_SPEED * MAX_LAUNCH_SPEED) {
+      this._launch.setLength(MAX_LAUNCH_SPEED);
+    }
+    this.vel.copy(this._launch);
+    this.pushHistory.length = 0;
   }
 
   /* ------------------------------ turning ----------------------------- */
@@ -575,11 +678,11 @@ export class Player {
     this.rig.position.x += this._pivot.x - this._after.x;
     this.rig.position.z += this._pivot.z - this._after.z;
     this.snapped.yaw += delta;
-    // turning in place lifts the hands off whatever they were holding
+    // turning in place is not a hand push: forget tracking history this frame
+    this.pushHistory.length = 0;
+    this.wasTouchingSurface = false;
     for (const h of this.hands) {
-      h.touching = false;
-      h.justTouched = false;
-      h.contact = null;
+      h.hasPrev = false;
       h.stepDist = 0;
     }
   }
@@ -612,134 +715,155 @@ export class Player {
       }
     }
     const standH = this._standHeight ?? 1.65;
-    this.rig.position.y = GORILLA_EYE_HEIGHT - standH;
+    const baseY = GORILLA_EYE_HEIGHT - standH;
+    this.rig.position.y = baseY + this.jumpY;
 
     // pull fresh controller poses into the rig before reading hand positions
     this.rig.updateMatrixWorld(true);
     this._computeBasis();
 
     const pads = this._pads();
-    let touchCount = 0;
 
-    // 1) hands: desired pose -> arm stretch -> collide or keep pushing
+    // 1) hands: raw controller palm -> clamp to world -> push off surfaces
+    //    (same flow as gtag_1st_fan_game gorilla-locomotion.js)
+    this._push.set(0, 0, 0);
+    let touchingHands = 0;
+    let touchingSurface = false;
+    let touchingFloor = false;
+    let floorHands = 0;
+    let twoHandsFloor = false;
     for (const h of this.hands) {
-      h.stepCooldown = Math.max(0, h.stepCooldown - dt);
       h.mode = 0;
+      h.touching = false;
       if (!h.connected) {
         h.mesh.visible = false;
-        h.touching = false;
         h.contact = null;
+        h.hasPrev = false;
         h.stepDist = 0;
         continue;
       }
       h.mesh.visible = true;
       this._handRaw(h);
-      h.des.set(this._raw.x, this._raw.y, this._raw.z);
+      const rx = this._raw.x;
+      const ry = this._raw.y;
+      const rz = this._raw.z;
+      h.des.set(rx, ry, rz);
       h.quat.copy(this._gripQuat);
 
-      if (h.touching) {
-        // let go if the hand is lifted off its surface
-        const dx = h.des.x - h.prev.x;
-        const dy = h.des.y - h.prev.y;
-        const dz = h.des.z - h.prev.z;
-        const outN = dx * h.normal.x + dy * h.normal.y + dz * h.normal.z;
-        const dl = Math.hypot(dx, dy, dz);
-        if (outN > UNSTICK_LIFT + 0.28 * dl) {
-          h.touching = false;
-          h.contact = null;
-          h.stepDist = 0;
-        }
+      let dx = 0;
+      let dy = 0;
+      let dz = 0;
+      if (h.hasPrev) {
+        dx = rx - h.prevRaw.x;
+        dy = ry - h.prevRaw.y;
+        dz = rz - h.prevRaw.z;
       }
 
-      if (h.touching) {
-        // Gorilla Tag rule: a touching hand stays planted while the body is
-        // pulled to the opposite side of the hand's movement.
-        let cx = h.stick.x - h.des.x;
-        let cz = h.stick.z - h.des.z;
-        const cm = Math.hypot(cx, cz);
-        const MAX_STEP = 0.24; // tracking-glitch guard, ~14 m/s at 60 Hz
-        if (cm > MAX_STEP) {
-          cx *= MAX_STEP / cm;
-          cz *= MAX_STEP / cm;
-        }
-        h.mode = 1;
-        const t = this._touches[touchCount++];
-        t.h = h;
-        t.cx = cx;
-        t.cz = cz;
-        continue;
-      }
-
-      // free hand: clamp it to the world; touching a surface starts a stroke
       const res = this._resolveHand(h.des, HAND_RADIUS, this._res);
+      h.world.set(res.x, res.y, res.z);
+      h.contact = res.touched ? res.kind : null;
       if (res.touched) {
         h.touching = true;
-        h.mode = 2;
-        h.stick.set(res.x, res.y, res.z);
         h.normal.set(res.nx, res.ny, res.nz);
-        h.contact = res.kind;
-        h.stepDist = 0;
-        h.prev.copy(h.des);
-        pulse(h.gamepad, 0.07, 10);
-      } else {
-        h.contact = null;
-        h.prev.copy(h.des);
-        this._setHandMesh(h, h.des);
-      }
-    }
-
-    // 2) move the body: one hand = full stroke, two hands = average
-    let moveX = 0;
-    let moveZ = 0;
-    if (touchCount > 0) {
-      let mx = 0;
-      let mz = 0;
-      for (let i = 0; i < touchCount; i++) {
-        mx += this._touches[i].cx;
-        mz += this._touches[i].cz;
-      }
-      if (touchCount > 1) {
-        mx /= touchCount;
-        mz /= touchCount;
-      }
-      const moved = this._move(mx, mz);
-      moveX = moved.x;
-      moveZ = moved.z;
-    }
-
-    // 3) keep touching hands on their surfaces after the body moved
-    for (const h of this.hands) {
-      if (h.mode === 0) continue;
-      h.prev.set(h.des.x + moveX, h.des.y, h.des.z + moveZ);
-      const sd =
-        (h.prev.x - h.stick.x) * h.normal.x +
-        (h.prev.y - h.stick.y) * h.normal.y +
-        (h.prev.z - h.stick.z) * h.normal.z;
-      if (sd > UNSTICK_LIFT) {
-        // the body (or the other hand) pulled the surface away: let go
-        h.touching = false;
-        h.contact = null;
-        h.stepDist = 0;
-        this._setHandMesh(h, h.prev);
-        continue;
-      }
-      // slide the contact point along the surface, staying under the hand
-      h.stick.set(
-        h.prev.x - h.normal.x * sd,
-        h.prev.y - h.normal.y * sd,
-        h.prev.z - h.normal.z * sd
-      );
-      this._setHandMesh(h, h.stick);
-      if (h.mode === 1) {
-        h.stepDist += Math.hypot(moveX, moveZ);
-        if (h.stepDist > 0.55 && h.stepCooldown <= 0) {
-          h.stepDist = 0;
-          h.stepCooldown = 0.22;
-          const sp = Math.hypot(moveX, moveZ) / Math.max(dt, 1e-3);
-          this.audio.step(0.45 + Math.min(0.5, sp * 0.05), h.handedness === 'left' ? 0 : 1);
-          pulse(h.gamepad, 0.14, 18);
+        touchingHands++;
+        touchingSurface = true;
+        h.mode = 1;
+        // opposite of the hand movement pushes the body (GorillaLocomotion Player.cs)
+        this._push.x -= dx;
+        this._push.y -= dy;
+        this._push.z -= dz;
+        if (res.kind === 'floor') {
+          touchingFloor = true;
+          floorHands++;
         }
+        // contact-point footsteps while dragging a palm over a surface
+        const hd = Math.hypot(dx, dy, dz);
+        if (h.hasPrev) h.stepDist += hd;
+        if (h.stepDist > 0.42) {
+          h.stepDist = 0;
+          this.audio.step(
+            0.45 + Math.min(0.5, (hd / Math.max(dt, 1e-3)) * 0.06),
+            h.handedness === 'left' ? 0 : 1
+          );
+          pulse(h.gamepad, 0.06, 12);
+        }
+      } else {
+        h.stepDist = 0;
       }
+      h.hasPrev = true;
+      h.prevRaw.set(rx, ry, rz);
+    }
+    if (touchingHands > 1) this._push.multiplyScalar(0.5);
+    this._push.multiplyScalar(HAND_PUSH_MULTIPLIER);
+    if (this._push.lengthSq() > MAX_FRAME_MOVE * MAX_FRAME_MOVE) this._push.setLength(MAX_FRAME_MOVE);
+    twoHandsFloor = touchingFloor && floorHands >= 2;
+
+    // 2) body: push-off, release jump, gravity and drag
+    const pushActive = touchingHands > 0 && this._push.lengthSq() > 1e-10;
+    if (pushActive) {
+      // hand strokes move the body right now (sliding collision)
+      const moved = this._move(this._push.x, this._push.z);
+      // pushing down against the floor lifts the body
+      this.jumpY += this._push.y;
+
+      this.vel.set(moved.x / dt, this._push.y / dt, moved.z / dt);
+
+      // remember recent push velocities for the release jump
+      this.pushHistory.push({
+        x: this._push.x / dt,
+        y: this._push.y / dt,
+        z: this._push.z / dt,
+      });
+      if (this.pushHistory.length > PUSH_HISTORY_FRAMES) this.pushHistory.shift();
+
+      if (this.jumpY > 0.03) {
+        this.vel.y = Math.min(this.vel.y, 0) + GRAVITY * dt;
+        this.jumpY += this.vel.y * dt;
+      }
+    } else {
+      if (this.wasTouchingSurface && !touchingSurface) {
+        this._applyLaunchVelocity();
+      } else if (!touchingSurface) {
+        this.pushHistory.length = 0;
+      }
+
+      // gravity + coasting (air momentum or ground drag)
+      this.vel.y += GRAVITY * dt;
+      this._move(this.vel.x * dt, this.vel.z * dt);
+      this.jumpY += this.vel.y * dt;
+    }
+
+    // floor clamp (jumpY = body height above the gorilla ground)
+    if (this.jumpY < 0) {
+      this.jumpY = 0;
+      if (this.vel.y < 0) this.vel.y = 0;
+    }
+    this.grounded = this.jumpY <= 0.01 && this.vel.y <= 0.05;
+
+    // drag: stops fast on the floor, keeps jump speed in the air
+    const drag = this.grounded ? GROUND_DRAG : AIR_DRAG;
+    const dragK = Math.max(0, 1 - drag * dt);
+    this.vel.x *= dragK;
+    this.vel.y *= dragK;
+    this.vel.z *= dragK;
+    if (this.vel.lengthSq() > MAX_VELOCITY * MAX_VELOCITY) this.vel.setLength(MAX_VELOCITY);
+
+    this.rig.position.y = baseY + this.jumpY;
+
+    this.wasTouchingSurface = touchingSurface;
+    this.wasTouchingFloor = touchingFloor;
+    this.wasTwoHandsFloor = twoHandsFloor;
+
+    // Re-read controller palms after moving the rig: next frame's deltas are
+    // real hand motion only, not the body translation.
+    this.rig.updateMatrixWorld(true);
+    for (const h of this.hands) {
+      if (!h.connected) continue;
+      this._handRaw(h);
+      h.prevRaw.set(this._raw.x, this._raw.y, this._raw.z);
+      const res = this._resolveHand(this._raw, HAND_RADIUS, this._res);
+      h.world.set(res.x, res.y, res.z);
+      this._setHandMesh(h, h.world);
     }
 
     // --- thumbsticks ---------------------------------------------------
@@ -923,15 +1047,22 @@ export class Player {
       speed: +Math.hypot(this.swingVel.x + this.stickVel.x, this.swingVel.z + this.stickVel.z).toFixed(2),
       swingSpeed: +Math.hypot(this.swingVel.x, this.swingVel.z).toFixed(2),
       stickSpeed: +Math.hypot(this.stickVel.x, this.stickVel.z).toFixed(2),
+      jumpY: +this.jumpY.toFixed(2),
+      velX: +this.vel.x.toFixed(2),
+      velY: +this.vel.y.toFixed(2),
+      velZ: +this.vel.z.toFixed(2),
+      velSpeed: +this.vel.length().toFixed(2),
+      grounded: this.grounded,
+      pushSamples: this.pushHistory.length,
       hud: this.hud.visible,
       hands: this.hands.map((h) => ({
         connected: h.connected,
         handedness: h.handedness,
         touching: h.touching,
         contact: h.contact,
-        touchX: +h.stick.x.toFixed(2),
-        touchY: +h.stick.y.toFixed(2),
-        touchZ: +h.stick.z.toFixed(2),
+        touchX: +h.world.x.toFixed(2),
+        touchY: +h.world.y.toFixed(2),
+        touchZ: +h.world.z.toFixed(2),
         rawY: +h.des.y.toFixed(2),
         drawnY: +h.world.y.toFixed(2),
       })),

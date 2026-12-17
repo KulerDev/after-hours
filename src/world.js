@@ -532,7 +532,8 @@ export function buildWorld(scene, renderer) {
     root.add(portal);
     box(2.15, 1.95, 0.07, M.metalDark, 0, 0, 0, portal);
     plane(1.95, 1.75, new THREE.MeshBasicMaterial({ color: 0x020303 }), 0, 0, 0.045, 0, 0, 0, portal);
-    boxCol(-10.5, -8.5, -9.0, -4.25, 2.2);
+    // wall-mounted high up: the north wall collider already blocks the player,
+    // no huge floor-level invisible box here.
   }
 
   /* ------------------------------- fountain ----------------------------- */
