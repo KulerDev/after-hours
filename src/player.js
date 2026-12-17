@@ -8,8 +8,13 @@ const HAND_OFFSET = new THREE.Vector3(0, -0.065, -0.07); // palm/fingers undersi
 const UNSTICK_LIFT = 0.03; // hand lifts this far off a surface -> lets go
 const GORILLA_EYE_HEIGHT = 0.9; // head height in game (m): human height is lowered to this
 
+// Gorilla Tag arms (Player.cs): hands are fingerless palm spheres on strong arms,
+// body follows the hand 1:1 while the palm pushes a surface.
+const MAX_ARM_LENGTH = 1.5; // max palm distance from the head (m)
+const MAX_HAND_STEP = 0.35; // tracking-glitch guard per frame (m)
+const JUMP_PUSH_GAIN = 2.0; // temporary release-jump gain (part 2 replaces with velocity history)
+
 // Gorilla Tag push-off/jump feel (calibrated from gtag_1st_fan_game gorilla-locomotion.js)
-const HAND_PUSH_MULTIPLIER = 2.0; // hand stroke -> body movement multiplier
 const ONE_HAND_LAUNCH_MULTIPLIER = 1.45; // release jump with one hand
 const TWO_HAND_LAUNCH_MULTIPLIER = 1.8; // release jump with both hands on the floor
 const UPWARD_BOUNCE_BOOST = 1.7; // pushing hands down -> jump height
@@ -64,18 +69,9 @@ function makeGorillaHand(isLeft) {
     return m;
   };
 
-  // furry back of the hand + darker palm pad
-  add(new THREE.SphereGeometry(0.075, 12, 9), fur, 0, -0.004, -0.045).scale.set(0.95, 0.6, 1.15);
-  add(new THREE.SphereGeometry(0.052, 10, 7), palm, 0, -0.035, -0.045).scale.set(0.9, 0.38, 1.05);
-  // four thick curled fingers
-  for (let i = 0; i < 4; i++) {
-    const x = -0.045 + i * 0.03;
-    add(new THREE.CapsuleGeometry(0.021, 0.038, 4, 8), fur, x, -0.036, -0.112, 1.15, 0, 0);
-    add(new THREE.SphereGeometry(0.022, 8, 6), fur, x, -0.026, -0.14);
-  }
-  // thumb on the inner side
-  const s = isLeft ? 1 : -1;
-  add(new THREE.CapsuleGeometry(0.024, 0.04, 4, 8), fur, s * 0.072, -0.022, -0.07, 0.5, 0, s * 0.85);
+  // Fingerless gorilla palm: a smooth furry mitten/stump + darker palm pad.
+  add(new THREE.SphereGeometry(0.078, 14, 10), fur, 0, -0.008, -0.055).scale.set(1.0, 0.82, 1.16);
+  add(new THREE.SphereGeometry(0.056, 12, 8), palm, 0, -0.042, -0.06).scale.set(0.95, 0.42, 1.05);
   // furry forearm
   add(new THREE.CapsuleGeometry(0.058, 0.2, 4, 10), fur, 0, -0.004, 0.17, Math.PI / 2, 0, 0);
   g.scale.setScalar(1.05);
@@ -187,6 +183,7 @@ export class Player {
     this._gripScale = new THREE.Vector3();
     this._raw = new THREE.Vector3();
     this._off = new THREE.Vector3();
+    this._headW = new THREE.Vector3();
     this._res = { x: 0, y: 0, z: 0, nx: 0, ny: 0, nz: 0, kind: null, touched: false };
     // Gorilla Tag jump/launch physics
     this.vel = new THREE.Vector3(0, 0, 0); // m/s: x/z momentum, y = jump speed
@@ -196,6 +193,7 @@ export class Player {
     this.wasTouchingFloor = false;
     this.wasTwoHandsFloor = false;
     this.pushHistory = [];
+    this._prevPushYVel = 0; // previous frame's push speed along Y (m/s)
     this._push = new THREE.Vector3();
     this._avg = new THREE.Vector3();
     this._launch = new THREE.Vector3();
@@ -293,6 +291,13 @@ export class Player {
     h.grip.matrixWorld.decompose(this._gripPos, this._gripQuat, this._gripScale);
     this._off.copy(HAND_OFFSET).applyQuaternion(this._gripQuat);
     this._raw.copy(this._gripPos).add(this._off);
+    // Gorilla arms: the palm cannot get farther than maxArmLength from the head.
+    this.camera.getWorldPosition(this._headW);
+    this._off.copy(this._raw).sub(this._headW);
+    const reach = this._off.length();
+    if (reach > MAX_ARM_LENGTH) {
+      this._raw.copy(this._headW).addScaledVector(this._off, MAX_ARM_LENGTH / reach);
+    }
   }
 
   /** Put the hand mesh so that its touch point is at pos. */
@@ -426,6 +431,7 @@ export class Player {
     this.wasTouchingFloor = false;
     this.wasTwoHandsFloor = false;
     this.pushHistory.length = 0;
+    this._prevPushYVel = 0;
     for (const h of this.hands) h.hasPrev = false;
   }
 
@@ -680,6 +686,7 @@ export class Player {
     this.snapped.yaw += delta;
     // turning in place is not a hand push: forget tracking history this frame
     this.pushHistory.length = 0;
+    this._prevPushYVel = 0;
     this.wasTouchingSurface = false;
     for (const h of this.hands) {
       h.hasPrev = false;
@@ -757,6 +764,10 @@ export class Player {
         dx = rx - h.prevRaw.x;
         dy = ry - h.prevRaw.y;
         dz = rz - h.prevRaw.z;
+        // ignore tracking glitches instead of flinging the body
+        if (Math.hypot(dx, dy, dz) > MAX_HAND_STEP) {
+          dx = dy = dz = 0;
+        }
       }
 
       const res = this._resolveHand(h.des, HAND_RADIUS, this._res);
@@ -794,14 +805,16 @@ export class Player {
       h.prevRaw.set(rx, ry, rz);
     }
     if (touchingHands > 1) this._push.multiplyScalar(0.5);
-    this._push.multiplyScalar(HAND_PUSH_MULTIPLIER);
+    // Direct push is 1:1 with the hand stroke (Player.cs): the body moves
+    // exactly opposite the palm, so the palm stays anchored on the surface.
     if (this._push.lengthSq() > MAX_FRAME_MOVE * MAX_FRAME_MOVE) this._push.setLength(MAX_FRAME_MOVE);
     twoHandsFloor = touchingFloor && floorHands >= 2;
 
     // 2) body: push-off, release jump, gravity and drag
     const pushActive = touchingHands > 0 && this._push.lengthSq() > 1e-10;
     if (pushActive) {
-      // hand strokes move the body right now (sliding collision)
+      // hand strokes move the body right now (sliding collision).
+      // 1:1 with the palm stroke: the palm stays anchored on the surface.
       const moved = this._move(this._push.x, this._push.z);
       // pushing down against the floor lifts the body
       this.jumpY += this._push.y;
@@ -809,10 +822,11 @@ export class Player {
       this.vel.set(moved.x / dt, this._push.y / dt, moved.z / dt);
 
       // remember recent push velocities for the release jump
+      const jumpGain = JUMP_PUSH_GAIN / dt;
       this.pushHistory.push({
-        x: this._push.x / dt,
-        y: this._push.y / dt,
-        z: this._push.z / dt,
+        x: this._push.x * jumpGain,
+        y: this._push.y * jumpGain,
+        z: this._push.z * jumpGain,
       });
       if (this.pushHistory.length > PUSH_HISTORY_FRAMES) this.pushHistory.shift();
 
@@ -821,7 +835,11 @@ export class Player {
         this.jumpY += this.vel.y * dt;
       }
     } else {
-      if (this.wasTouchingSurface && !touchingSurface) {
+      // A downward push ends either when the palms leave the surface or when
+      // the downward stroke stops (with 1:1 anchoring the palm cannot push
+      // through the floor, so stopping the stroke is what releases the jump).
+      const downStopped = touchingSurface && this._prevPushYVel > 0.5;
+      if ((this.wasTouchingSurface && !touchingSurface) || downStopped) {
         this._applyLaunchVelocity();
       } else if (!touchingSurface) {
         this.pushHistory.length = 0;
@@ -832,6 +850,7 @@ export class Player {
       this._move(this.vel.x * dt, this.vel.z * dt);
       this.jumpY += this.vel.y * dt;
     }
+    this._prevPushYVel = pushActive ? this._push.y / dt : 0;
 
     // floor clamp (jumpY = body height above the gorilla ground)
     if (this.jumpY < 0) {
