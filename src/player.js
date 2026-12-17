@@ -31,8 +31,8 @@ const PUSH_HISTORY_FRAMES = 6; // recent push velocities used for the release ju
 
 const UP = new THREE.Vector3(0, 1, 0);
 // shoulders in avatar-local space: facing -Z, -X is the left side
-const SHOULDER_LEFT = new THREE.Vector3(-0.24, 0.655, -0.015);
-const SHOULDER_RIGHT = new THREE.Vector3(0.24, 0.655, -0.015);
+const SHOULDER_LEFT = new THREE.Vector3(-0.235, 0.61, -0.015);
+const SHOULDER_RIGHT = new THREE.Vector3(0.235, 0.61, -0.015);
 
 function deadzone(v, dz = 0.18) {
   if (Math.abs(v) < dz) return 0;
@@ -111,14 +111,16 @@ function makeGorillaBody() {
     g.add(m);
     return m;
   };
-  // torso, chest and hips
-  add(new THREE.SphereGeometry(0.25, 18, 14), fur, 0, 0.49, 0.01, 1.0, 1.14, 0.82);
-  add(new THREE.SphereGeometry(0.19, 16, 12), belly, 0, 0.5, -0.125, 0.86, 0.98, 0.5);
-  add(new THREE.SphereGeometry(0.2, 16, 12), fur, 0, 0.27, 0.02, 1.06, 0.88, 0.94);
+  // torso, chest and hips (kept low enough that the camera at 0.9 m never
+  // clips into the gorilla's own shoulders when looking down)
+  add(new THREE.SphereGeometry(0.24, 18, 14), fur, 0, 0.45, 0.01, 1.0, 1.08, 0.82);
+  add(new THREE.SphereGeometry(0.18, 16, 12), belly, 0, 0.46, -0.12, 0.86, 0.95, 0.5);
+  add(new THREE.SphereGeometry(0.19, 16, 12), fur, 0, 0.25, 0.02, 1.06, 0.88, 0.94);
   // shoulders and neck scruff (the head itself is the VR camera)
-  add(new THREE.SphereGeometry(0.105, 14, 10), fur, -0.235, 0.66, -0.01);
-  add(new THREE.SphereGeometry(0.105, 14, 10), fur, 0.235, 0.66, -0.01);
-  add(new THREE.SphereGeometry(0.155, 14, 10), fur, 0, 0.755, 0.015, 1.05, 0.6, 0.9);
+  add(new THREE.SphereGeometry(0.1, 14, 10), fur, -0.235, 0.61, -0.01);
+  add(new THREE.SphereGeometry(0.1, 14, 10), fur, 0.235, 0.61, -0.01);
+  add(new THREE.SphereGeometry(0.14, 14, 10), fur, 0, 0.695, 0.015, 1.05, 0.48, 0.9);
+  add(new THREE.SphereGeometry(0.075, 12, 8), fur, 0, 0.62, 0.0, 1.3, 0.6, 0.9);
   // short legs and big gorilla feet resting on the floor
   add(new THREE.CapsuleGeometry(0.075, 0.11, 4, 10), fur, -0.12, 0.17, 0.02);
   add(new THREE.CapsuleGeometry(0.075, 0.11, 4, 10), fur, 0.12, 0.17, 0.02);
@@ -844,8 +846,15 @@ export class Player {
 
     // Attach the gorilla to the headset: the XR camera moves around the room
     // in rig space, so the body follows the head's xz and yaw (never walks
-    // away from the camera), standing on the game floor under the eyes.
-    this.avatar.position.set(this.camera.position.x, -baseY, this.camera.position.z);
+    // away from the camera). Vertically the body is rigidly hung below the
+    // eyes (always 0.9 m under the camera), so ducking/lowering the headset
+    // moves the whole gorilla down instead of letting the camera get inside
+    // its own torso.
+    this.avatar.position.set(
+      this.camera.position.x,
+      this.camera.position.y - GORILLA_EYE_HEIGHT,
+      this.camera.position.z
+    );
     this._euler.setFromQuaternion(this.camera.quaternion, 'YXZ');
     this.avatar.rotation.y = this._euler.y;
 
